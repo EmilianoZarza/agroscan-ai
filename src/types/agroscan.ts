@@ -47,3 +47,10 @@ export interface EditableAgroDocument
   extends Omit<ExtractedAgroDocument, "items"> {
   items: EditableLineItem[];
 }
+
+export interface BatchDocumentEntry {
+  id: string;
+  sourceName: string;
+  addedAt: string;
+  document: EditableAgroDocument;
+}

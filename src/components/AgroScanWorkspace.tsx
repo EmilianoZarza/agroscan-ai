@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -8,6 +8,8 @@ import {
   Copy,
   FileSpreadsheet,
   FileText,
+  FolderPlus,
+  Layers,
   Leaf,
   Loader2,
   Plus,
@@ -19,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  BatchDocumentEntry,
   DOCUMENT_TYPES,
   DocumentType,
   EditableAgroDocument,
@@ -31,7 +34,11 @@ import {
   EMPTY_AGRO_DOCUMENT,
   SAMPLE_AGRO_DOCUMENT,
 } from "@/lib/sample-data";
-import { buildErpPayload, downloadExcelCsv } from "@/lib/export-utils";
+import {
+  buildErpBatchPayload,
+  buildErpPayload,
+  downloadExcelCsv,
+} from "@/lib/export-utils";
 import { DemoDocumentPreview } from "@/components/DemoDocumentPreview";
 
 type PreviewState =
@@ -47,6 +54,33 @@ type PreviewState =
     };
 
 const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
+const BATCH_STORAGE_KEY = "agroscan_batch_v1";
+
+const ALLOWED_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+]);
+
+function cloneDocument(doc: EditableAgroDocument): EditableAgroDocument {
+  return {
+    ...doc,
+    alertas: [...doc.alertas],
+    items: doc.items.map((item) => ({ ...item })),
+  };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () =>
+      reject(new Error(`No se pudo leer el archivo ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function AgroScanWorkspace() {
   const [doc, setDoc] = useState<EditableAgroDocument>(EMPTY_AGRO_DOCUMENT);
@@ -54,11 +88,45 @@ export function AgroScanWorkspace() {
   const [preview, setPreview] = useState<PreviewState>({ mode: "empty" });
   const [isDragging, setIsDragging] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    current: number;
+    total: number;
+    fileName: string;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
   const [showJsonModal, setShowJsonModal] = useState(false);
 
+  // Lote acumulado para descargar en un solo Excel cuando el usuario quiera
+  const [batchDocs, setBatchDocs] = useState<BatchDocumentEntry[]>([]);
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Hidratar lote desde localStorage
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(BATCH_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as BatchDocumentEntry[];
+        if (Array.isArray(parsed)) {
+          setBatchDocs(parsed);
+        }
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible o corrupto
+    }
+  }, []);
+
+  // Persistir lote en localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BATCH_STORAGE_KEY, JSON.stringify(batchDocs));
+    } catch {
+      // Ignorar errores de cuota de almacenamiento
+    }
+  }, [batchDocs]);
 
   const revokeCurrentPreviewUrl = useCallback((current: PreviewState) => {
     if (current.mode === "file" && current.url) {
@@ -66,36 +134,59 @@ export function AgroScanWorkspace() {
     }
   }, []);
 
-  const extractWithGemini = useCallback(
+  const showTemporaryBatchFeedback = useCallback((message: string) => {
+    setBatchFeedback(message);
+    setTimeout(() => {
+      setBatchFeedback((prev) => (prev === message ? null : prev));
+    }, 3500);
+  }, []);
+
+  const callExtractApi = useCallback(
+    async (
+      base64Data: string,
+      mimeType: string,
+      fileName: string
+    ): Promise<EditableAgroDocument> => {
+      const response = await fetch("/api/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base64Data, mimeType, fileName }),
+      });
+
+      const payload = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          payload?.error || "Error al analizar el documento en el servidor."
+        );
+      }
+
+      const extracted = payload.data as ExtractedAgroDocument;
+
+      return {
+        ...extracted,
+        items: (extracted.items || []).map((item, idx) => ({
+          ...item,
+          id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${idx}`,
+        })),
+      };
+    },
+    []
+  );
+
+  const extractSingleWithGemini = useCallback(
     async (base64Data: string, mimeType: string, fileName: string) => {
       setIsExtracting(true);
       setErrorMessage(null);
+      setActiveBatchId(null);
 
       try {
-        const response = await fetch("/api/extract", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ base64Data, mimeType, fileName }),
-        });
-
-        const payload = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            payload?.error ||
-              "Error al analizar el documento en el servidor."
-          );
-        }
-
-        const extracted = payload.data as ExtractedAgroDocument;
-
-        setDoc({
-          ...extracted,
-          items: (extracted.items || []).map((item, idx) => ({
-            ...item,
-            id: `item-${Date.now()}-${idx}`,
-          })),
-        });
+        const editableDoc = await callExtractApi(
+          base64Data,
+          mimeType,
+          fileName
+        );
+        setDoc(editableDoc);
         setHasExtractedData(true);
       } catch (err) {
         const msg =
@@ -107,83 +198,163 @@ export function AgroScanWorkspace() {
         setIsExtracting(false);
       }
     },
-    []
+    [callExtractApi]
   );
 
-  const processSelectedFile = useCallback(
-    (file: File) => {
+  const processFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
       setErrorMessage(null);
 
-      const allowedTypes = [
-        "image/jpeg",
-        "image/jpg",
-        "image/png",
-        "image/webp",
-        "application/pdf",
-      ];
+      for (const file of files) {
+        if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
+          setErrorMessage(
+            `El archivo "${file.name}" tiene un formato inválido. Subí imágenes (JPG, PNG, WEBP) o PDF.`
+          );
+          return;
+        }
+        if (file.size > MAX_FILE_SIZE_BYTES) {
+          setErrorMessage(
+            `El archivo "${file.name}" supera el límite de 15 MB.`
+          );
+          return;
+        }
+      }
 
-      if (!allowedTypes.includes(file.type.toLowerCase())) {
-        setErrorMessage(
-          "Formato de archivo inválido. Subí una imagen (JPG, PNG, WEBP) o un documento PDF."
-        );
+      // Flujo individual: previsualizar y cargar en el editor para validación
+      if (files.length === 1) {
+        const file = files[0];
+        const objectUrl = URL.createObjectURL(file);
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          setPreview((prev) => {
+            revokeCurrentPreviewUrl(prev);
+            return {
+              mode: "file",
+              url: objectUrl,
+              mimeType: file.type.toLowerCase(),
+              fileName: file.name,
+              fileSizeKb: Math.round(file.size / 1024),
+              base64Data: dataUrl,
+            };
+          });
+          await extractSingleWithGemini(
+            dataUrl,
+            file.type.toLowerCase(),
+            file.name
+          );
+        } catch (err) {
+          URL.revokeObjectURL(objectUrl);
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : "No se pudo leer el archivo local seleccionado."
+          );
+        }
         return;
       }
 
-      if (file.size > MAX_FILE_SIZE_BYTES) {
-        setErrorMessage(
-          "El archivo supera el límite de 15 MB. Comprimí la imagen o el PDF antes de subirlo."
-        );
-        return;
-      }
+      // Flujo múltiple: extrae secuencialmente y agrega todos al Lote Excel
+      setIsExtracting(true);
+      setActiveBatchId(null);
+      const newEntries: BatchDocumentEntry[] = [];
+      let lastExtracted: EditableAgroDocument | null = null;
 
-      const objectUrl = URL.createObjectURL(file);
-      const reader = new FileReader();
-
-      reader.onload = () => {
-        const dataUrl = reader.result as string;
-        setPreview((prev) => {
-          revokeCurrentPreviewUrl(prev);
-          return {
-            mode: "file",
-            url: objectUrl,
-            mimeType: file.type.toLowerCase(),
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          setBulkProgress({
+            current: i + 1,
+            total: files.length,
             fileName: file.name,
-            fileSizeKb: Math.round(file.size / 1024),
-            base64Data: dataUrl,
-          };
-        });
+          });
 
-        void extractWithGemini(dataUrl, file.type.toLowerCase(), file.name);
-      };
+          const dataUrl = await readFileAsDataUrl(file);
+          const mimeType = file.type.toLowerCase();
 
-      reader.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        setErrorMessage("No se pudo leer el archivo local seleccionado.");
-      };
+          if (i === files.length - 1) {
+            const objectUrl = URL.createObjectURL(file);
+            setPreview((prev) => {
+              revokeCurrentPreviewUrl(prev);
+              return {
+                mode: "file",
+                url: objectUrl,
+                mimeType,
+                fileName: file.name,
+                fileSizeKb: Math.round(file.size / 1024),
+                base64Data: dataUrl,
+              };
+            });
+          }
 
-      reader.readAsDataURL(file);
+          const extractedDoc = await callExtractApi(
+            dataUrl,
+            mimeType,
+            file.name
+          );
+          lastExtracted = extractedDoc;
+
+          newEntries.push({
+            id: `batch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            sourceName: file.name,
+            addedAt: new Date().toISOString(),
+            document: cloneDocument(extractedDoc),
+          });
+        }
+
+        if (newEntries.length > 0) {
+          setBatchDocs((prev) => [...prev, ...newEntries]);
+          showTemporaryBatchFeedback(
+            `¡Se agregaron ${newEntries.length} comprobantes al Lote Excel!`
+          );
+        }
+
+        if (lastExtracted) {
+          setDoc(lastExtracted);
+          setHasExtractedData(true);
+          if (newEntries.length > 0) {
+            setActiveBatchId(newEntries[newEntries.length - 1].id);
+          }
+        }
+      } catch (err) {
+        if (newEntries.length > 0) {
+          setBatchDocs((prev) => [...prev, ...newEntries]);
+        }
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Ocurrió un error al procesar alguno de los archivos."
+        );
+      } finally {
+        setIsExtracting(false);
+        setBulkProgress(null);
+      }
     },
-    [extractWithGemini, revokeCurrentPreviewUrl]
+    [
+      callExtractApi,
+      extractSingleWithGemini,
+      revokeCurrentPreviewUrl,
+      showTemporaryBatchFeedback,
+    ]
   );
 
   const handleLoadSample = () => {
     setErrorMessage(null);
     setIsExtracting(false);
+    setActiveBatchId(null);
     setPreview((prev) => {
       revokeCurrentPreviewUrl(prev);
       return { mode: "demo" };
     });
-    // Clonación profunda para permitir edición libre en la demo
-    setDoc({
-      ...SAMPLE_AGRO_DOCUMENT,
-      alertas: [...SAMPLE_AGRO_DOCUMENT.alertas],
-      items: SAMPLE_AGRO_DOCUMENT.items.map((item) => ({ ...item })),
-    });
+    setDoc(cloneDocument(SAMPLE_AGRO_DOCUMENT));
     setHasExtractedData(true);
   };
 
-  const handleReset = () => {
+  const handleResetEditor = () => {
     setErrorMessage(null);
+    setActiveBatchId(null);
     setPreview((prev) => {
       revokeCurrentPreviewUrl(prev);
       return { mode: "empty" };
@@ -198,9 +369,8 @@ export function AgroScanWorkspace() {
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
-    const droppedFile = event.dataTransfer.files?.[0];
-    if (droppedFile) {
-      processSelectedFile(droppedFile);
+    if (event.dataTransfer.files?.length > 0) {
+      void processFiles(event.dataTransfer.files);
     }
   };
 
@@ -273,8 +443,76 @@ export function AgroScanWorkspace() {
     }));
   };
 
+  // Guardar o actualizar el comprobante actual en el Lote Excel
+  const handleSaveToBatch = () => {
+    const sourceName =
+      preview.mode === "file"
+        ? preview.fileName
+        : preview.mode === "demo"
+          ? "remito_ejemplo_agronomia_norte.pdf"
+          : doc.numero_comprobante || "Carga manual";
+
+    if (activeBatchId) {
+      setBatchDocs((prev) =>
+        prev.map((entry) =>
+          entry.id === activeBatchId
+            ? { ...entry, document: cloneDocument(doc) }
+            : entry
+        )
+      );
+      showTemporaryBatchFeedback(
+        "Comprobante actualizado en el Lote Excel."
+      );
+      return;
+    }
+
+    const newId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newEntry: BatchDocumentEntry = {
+      id: newId,
+      sourceName,
+      addedAt: new Date().toISOString(),
+      document: cloneDocument(doc),
+    };
+
+    setBatchDocs((prev) => [...prev, newEntry]);
+    setActiveBatchId(newId);
+    showTemporaryBatchFeedback(
+      "¡Comprobante agregado al Lote Excel! Podés cargar otro o descargar cuando quieras."
+    );
+  };
+
+  const handleSelectBatchEntry = (entry: BatchDocumentEntry) => {
+    setErrorMessage(null);
+    setDoc(cloneDocument(entry.document));
+    setActiveBatchId(entry.id);
+    setHasExtractedData(true);
+  };
+
+  const handleRemoveBatchEntry = (id: string) => {
+    setBatchDocs((prev) => prev.filter((entry) => entry.id !== id));
+    if (activeBatchId === id) {
+      setActiveBatchId(null);
+    }
+  };
+
+  const handleClearBatch = () => {
+    setBatchDocs([]);
+    setActiveBatchId(null);
+  };
+
+  const handleDownloadExcel = () => {
+    if (batchDocs.length > 0) {
+      downloadExcelCsv(batchDocs.map((entry) => entry.document));
+      return;
+    }
+    downloadExcelCsv(doc);
+  };
+
   const handleCopyErpJson = async () => {
-    const payload = buildErpPayload(doc);
+    const payload =
+      batchDocs.length > 0
+        ? buildErpBatchPayload(batchDocs.map((entry) => entry.document))
+        : buildErpPayload(doc);
     await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
     setCopiedJson(true);
     setTimeout(() => setCopiedJson(false), 2500);
@@ -284,6 +522,24 @@ export function AgroScanWorkspace() {
     (sum, item) => sum + (Number(item.subtotal) || 0),
     0
   );
+
+  const batchTotalItems = batchDocs.reduce(
+    (sum, entry) => sum + entry.document.items.length,
+    0
+  );
+
+  const batchTotalAmount = batchDocs.reduce(
+    (sum, entry) =>
+      sum +
+      entry.document.items.reduce(
+        (itemSum, item) => itemSum + (Number(item.subtotal) || 0),
+        0
+      ),
+    0
+  );
+
+  const hasCurrentDocContent = doc.items.length > 0 || Boolean(doc.proveedor);
+  const canDownloadExcel = batchDocs.length > 0 || hasCurrentDocContent;
 
   const confidenceBadgeStyle =
     doc.confianza_extraccion >= 85
@@ -318,6 +574,18 @@ export function AgroScanWorkspace() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {batchDocs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleDownloadExcel}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-emerald-950 shadow-sm transition hover:bg-emerald-400"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Descargar Excel ({batchDocs.length}{" "}
+                {batchDocs.length === 1 ? "comp." : "comp."})
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleLoadSample}
@@ -330,16 +598,127 @@ export function AgroScanWorkspace() {
             {(preview.mode !== "empty" || hasExtractedData) && (
               <button
                 type="button"
-                onClick={handleReset}
+                onClick={handleResetEditor}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-900/60 px-3 py-2 text-xs font-medium text-emerald-100 transition hover:bg-emerald-900"
               >
                 <X className="h-3.5 w-3.5" />
-                Limpiar
+                Limpiar Editor
               </button>
             )}
           </div>
         </div>
       </header>
+
+      {/* Panel de Lote Acumulado para Excel */}
+      {batchDocs.length > 0 && (
+        <div className="border-b border-emerald-200 bg-emerald-50/90">
+          <div className="mx-auto flex max-w-[1520px] flex-col gap-3 px-4 py-3.5 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-900 text-emerald-200">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-xs font-bold tracking-wide text-emerald-950 uppercase">
+                    Lote Acumulado para Excel ({batchDocs.length}{" "}
+                    {batchDocs.length === 1 ? "comprobante" : "comprobantes"} •{" "}
+                    {batchTotalItems}{" "}
+                    {batchTotalItems === 1 ? "ítem" : "ítems"})
+                  </h2>
+                  <p className="text-[11px] text-emerald-800">
+                    Total acumulado:{" "}
+                    <span className="font-mono font-bold">
+                      $
+                      {batchTotalAmount.toLocaleString("es-AR", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>{" "}
+                    — Podés seguir cargando comprobantes o descargar el Excel
+                    consolidado cuando quieras.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleClearBatch}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Vaciar Lote
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadExcel}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-900 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-800"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-300" />
+                  Descargar Excel Consolidado
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {batchDocs.map((entry, idx) => {
+                const isSelected = activeBatchId === entry.id;
+                const docTotal = entry.document.items.reduce(
+                  (acc, item) => acc + (Number(item.subtotal) || 0),
+                  0
+                );
+
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                      isSelected
+                        ? "border-emerald-700 bg-white ring-2 ring-emerald-600/25"
+                        : "border-emerald-200 bg-white/90 hover:border-emerald-400"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectBatchEntry(entry)}
+                      className="flex cursor-pointer items-center gap-2 text-left"
+                      title="Hacé clic para revisar o editar este comprobante"
+                    >
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 font-mono text-[10px] font-bold text-emerald-900">
+                        {idx + 1}
+                      </span>
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {entry.document.numero_comprobante ||
+                            entry.sourceName}{" "}
+                          <span className="font-normal text-slate-500">
+                            • {entry.document.proveedor || "Sin proveedor"}
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          {entry.document.tipo_documento} •{" "}
+                          {entry.document.items.length} ítems •{" "}
+                          <span className="font-mono font-semibold text-emerald-900">
+                            ${docTotal.toLocaleString("es-AR")}
+                          </span>
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveBatchEntry(entry.id)}
+                      title="Quitar del lote"
+                      className="ml-1 cursor-pointer rounded p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Contenido Principal en 2 Paneles */}
       <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-12">
@@ -352,7 +731,7 @@ export function AgroScanWorkspace() {
                   1. Documento Origen
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Subí una foto o escaneo (JPG, PNG, WEBP o PDF)
+                  Subí uno o varios comprobantes (JPG, PNG, WEBP o PDF)
                 </p>
               </div>
 
@@ -361,7 +740,7 @@ export function AgroScanWorkspace() {
                   type="button"
                   disabled={isExtracting}
                   onClick={() =>
-                    extractWithGemini(
+                    extractSingleWithGemini(
                       preview.base64Data,
                       preview.mimeType,
                       preview.fileName
@@ -378,7 +757,7 @@ export function AgroScanWorkspace() {
             </div>
 
             <div className="flex flex-1 flex-col gap-4 p-5">
-              {/* Zona Drag & Drop */}
+              {/* Zona Drag & Drop (Soporta múltiples archivos) */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -396,10 +775,13 @@ export function AgroScanWorkspace() {
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept="image/jpeg,image/png,image/webp,application/pdf"
                   onChange={(e) => {
-                    const selected = e.target.files?.[0];
-                    if (selected) processSelectedFile(selected);
+                    if (e.target.files && e.target.files.length > 0) {
+                      void processFiles(e.target.files);
+                      e.target.value = "";
+                    }
                   }}
                   className="hidden"
                 />
@@ -409,14 +791,14 @@ export function AgroScanWorkspace() {
                 </div>
 
                 <p className="text-sm font-semibold text-slate-800">
-                  Arrastrá y soltá el comprobante acá o{" "}
+                  Arrastrá uno o varios comprobantes acá o{" "}
                   <span className="text-emerald-800 underline">
                     explorá tus archivos
                   </span>
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Soporta Remitos, Facturas AFIP/ARCA, Vales de Combustible y
-                  Cartas de Porte (máx. 15 MB)
+                  Si subís varios archivos juntos se agregan automáticamente al
+                  mismo Lote Excel (máx. 15 MB c/u)
                 </p>
               </div>
 
@@ -437,11 +819,14 @@ export function AgroScanWorkspace() {
                   <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900/65 p-6 text-center text-white backdrop-blur-[2px]">
                     <Loader2 className="h-9 w-9 animate-spin text-emerald-400" />
                     <p className="mt-3 text-sm font-semibold">
-                      Analizando comprobante agropecuario con Gemini AI...
+                      {bulkProgress
+                        ? `Procesando comprobante ${bulkProgress.current} de ${bulkProgress.total}...`
+                        : "Analizando comprobante agropecuario con Gemini AI..."}
                     </p>
                     <p className="mt-1 max-w-xs text-xs text-slate-200">
-                      Extrayendo CUIT, lote destino, unidades de campo y
-                      verificando consistencia contable.
+                      {bulkProgress
+                        ? bulkProgress.fileName
+                        : "Extrayendo CUIT, lote destino, unidades de campo y verificando consistencia contable."}
                     </p>
                   </div>
                 )}
@@ -453,7 +838,7 @@ export function AgroScanWorkspace() {
                       Sin documento cargado
                     </p>
                     <p className="mt-1 max-w-xs text-xs text-slate-500">
-                      Subí un archivo real o probá una demostración inmediata en
+                      Subí uno o varios comprobantes reales, o probá la demo en
                       vivo con datos simulados del agro argentino.
                     </p>
                     <button
@@ -527,8 +912,8 @@ export function AgroScanWorkspace() {
                     2. Validación Contable (Human-in-the-loop)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Revisá y corregí cualquier campo antes de exportar a Excel o
-                    a tu ERP
+                    Revisá, corregí y agregá este comprobante al Lote Excel o
+                    descargalo directamente
                   </p>
                 </div>
               </div>
@@ -546,6 +931,23 @@ export function AgroScanWorkspace() {
             </div>
 
             <div className="flex flex-1 flex-col gap-5 p-5">
+              {/* Confirmación al agregar/actualizar en el lote */}
+              {batchFeedback && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                    <span>{batchFeedback}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetEditor}
+                    className="cursor-pointer rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-900 ring-1 ring-emerald-300 transition hover:bg-emerald-100"
+                  >
+                    Cargar Siguiente
+                  </button>
+                </div>
+              )}
+
               {/* Alertas Contables detectadas por Gemini */}
               {doc.alertas.length > 0 && (
                 <div className="rounded-xl border border-amber-300/90 bg-amber-50/90 p-3.5 text-xs text-amber-950">
@@ -869,10 +1271,22 @@ export function AgroScanWorkspace() {
                     : "Ver estructura JSON ERP"}
                 </button>
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={doc.items.length === 0 && !doc.proveedor}
+                    disabled={!hasCurrentDocContent}
+                    onClick={handleSaveToBatch}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-700 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900 shadow-xs transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FolderPlus className="h-4 w-4 text-emerald-700" />
+                    {activeBatchId
+                      ? "Actualizar en Lote Excel"
+                      : "Agregar al Lote Excel"}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canDownloadExcel}
                     onClick={handleCopyErpJson}
                     className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -880,25 +1294,29 @@ export function AgroScanWorkspace() {
                       <>
                         <Check className="h-4 w-4 text-emerald-700" />
                         <span className="text-emerald-800">
-                          ¡JSON Copiado al Portapapeles!
+                          ¡JSON Copiado!
                         </span>
                       </>
                     ) : (
                       <>
                         <Copy className="h-4 w-4 text-slate-600" />
-                        Copiar JSON para ERP
+                        {batchDocs.length > 0
+                          ? `Copiar JSON Lote (${batchDocs.length})`
+                          : "Copiar JSON para ERP"}
                       </>
                     )}
                   </button>
 
                   <button
                     type="button"
-                    disabled={doc.items.length === 0 && !doc.proveedor}
-                    onClick={() => downloadExcelCsv(doc)}
+                    disabled={!canDownloadExcel}
+                    onClick={handleDownloadExcel}
                     className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FileSpreadsheet className="h-4 w-4 text-emerald-300" />
-                    Exportar a CSV / Excel
+                    {batchDocs.length > 0
+                      ? `Descargar Excel (${batchDocs.length} comp.)`
+                      : "Exportar a CSV / Excel"}
                   </button>
                 </div>
               </div>
@@ -908,13 +1326,22 @@ export function AgroScanWorkspace() {
                 <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 text-xs text-emerald-300">
                   <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
                     <span>
-                      Payload estandarizado para sistemas ERP (Albor / Finnegans
-                      / Calipso / SAP / Odoo)
+                      {batchDocs.length > 0
+                        ? `Payload consolidado de lote (${batchDocs.length} comprobantes) para ERP`
+                        : "Payload estandarizado para sistemas ERP (Albor / Finnegans / Calipso / SAP / Odoo)"}
                     </span>
                     <span className="font-mono">application/json</span>
                   </div>
                   <pre className="max-h-60 overflow-auto font-mono text-[11px] leading-relaxed">
-                    {JSON.stringify(buildErpPayload(doc), null, 2)}
+                    {JSON.stringify(
+                      batchDocs.length > 0
+                        ? buildErpBatchPayload(
+                            batchDocs.map((entry) => entry.document)
+                          )
+                        : buildErpPayload(doc),
+                      null,
+                      2
+                    )}
                   </pre>
                 </div>
               )}

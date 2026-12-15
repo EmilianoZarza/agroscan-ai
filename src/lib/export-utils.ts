@@ -35,6 +35,24 @@ export function buildErpPayload(doc: EditableAgroDocument): ExtractedAgroDocumen
   };
 }
 
+/**
+ * Genera el payload JSON consolidado para un lote de múltiples comprobantes.
+ */
+export function buildErpBatchPayload(docs: EditableAgroDocument[]) {
+  const comprobantes = docs.map((doc) => buildErpPayload(doc));
+  const totalLote = comprobantes.reduce(
+    (acc, comp) => acc + comp.total_calculado,
+    0
+  );
+
+  return {
+    cantidad_comprobantes: comprobantes.length,
+    total_lote: Number(totalLote.toFixed(2)),
+    exportado_en: new Date().toISOString(),
+    comprobantes,
+  };
+}
+
 function escapeCsvCell(value: string | number): string {
   const text = String(value ?? "");
   if (/[;"\n\r,]/.test(text)) {
@@ -43,11 +61,55 @@ function escapeCsvCell(value: string | number): string {
   return text;
 }
 
+function documentToCsvRows(doc: EditableAgroDocument): (string | number)[][] {
+  if (doc.items.length === 0) {
+    return [
+      [
+        doc.tipo_documento,
+        doc.proveedor,
+        doc.cuit,
+        doc.fecha,
+        doc.numero_comprobante,
+        doc.campo_lote_destino,
+        "",
+        "",
+        0,
+        "Unidades",
+        0,
+        0,
+        doc.confianza_extraccion,
+      ],
+    ];
+  }
+
+  return doc.items.map((item) => [
+    doc.tipo_documento,
+    doc.proveedor,
+    doc.cuit,
+    doc.fecha,
+    doc.numero_comprobante,
+    doc.campo_lote_destino,
+    item.producto,
+    item.principio_activo_categoria,
+    item.cantidad,
+    item.unidad,
+    item.precio_unitario,
+    item.subtotal,
+    doc.confianza_extraccion,
+  ]);
+}
+
 /**
  * Genera y descarga un archivo CSV con BOM UTF-8 y separador ';'
  * para apertura directa en Microsoft Excel en configuración regional Argentina.
+ * Soporta tanto un comprobante individual como un lote de múltiples comprobantes.
  */
-export function downloadExcelCsv(doc: EditableAgroDocument): void {
+export function downloadExcelCsv(
+  input: EditableAgroDocument | EditableAgroDocument[]
+): void {
+  const docs = Array.isArray(input) ? input : [input];
+  if (docs.length === 0) return;
+
   const headers = [
     "Tipo Documento",
     "Proveedor",
@@ -64,40 +126,7 @@ export function downloadExcelCsv(doc: EditableAgroDocument): void {
     "Confianza IA (%)",
   ];
 
-  const rows =
-    doc.items.length > 0
-      ? doc.items.map((item) => [
-          doc.tipo_documento,
-          doc.proveedor,
-          doc.cuit,
-          doc.fecha,
-          doc.numero_comprobante,
-          doc.campo_lote_destino,
-          item.producto,
-          item.principio_activo_categoria,
-          item.cantidad,
-          item.unidad,
-          item.precio_unitario,
-          item.subtotal,
-          doc.confianza_extraccion,
-        ])
-      : [
-          [
-            doc.tipo_documento,
-            doc.proveedor,
-            doc.cuit,
-            doc.fecha,
-            doc.numero_comprobante,
-            doc.campo_lote_destino,
-            "",
-            "",
-            0,
-            "Unidades",
-            0,
-            0,
-            doc.confianza_extraccion,
-          ],
-        ];
+  const rows = docs.flatMap((doc) => documentToCsvRows(doc));
 
   const csvContent =
     "\uFEFF" +
@@ -107,13 +136,21 @@ export function downloadExcelCsv(doc: EditableAgroDocument): void {
 
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
-  const safeComprobante = (doc.numero_comprobante || "documento")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 40);
+
+  let fileName: string;
+  if (docs.length === 1) {
+    const safeComprobante = (docs[0].numero_comprobante || "documento")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 40);
+    fileName = `agroscan_${safeComprobante}.csv`;
+  } else {
+    const today = new Date().toISOString().slice(0, 10);
+    fileName = `agroscan_lote_${docs.length}_comprobantes_${today}.csv`;
+  }
 
   const link = document.createElement("a");
   link.href = url;
-  link.download = `agroscan_${safeComprobante}.csv`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
