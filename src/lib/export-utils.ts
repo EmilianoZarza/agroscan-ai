@@ -53,7 +53,7 @@ export function buildErpBatchPayload(docs: EditableAgroDocument[]) {
   };
 }
 
-function escapeCsvCell(value: string | number): string {
+export function escapeCsvCell(value: string | number): string {
   const text = String(value ?? "");
   if (/[;"\n\r,]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
@@ -61,7 +61,7 @@ function escapeCsvCell(value: string | number): string {
   return text;
 }
 
-function documentToCsvRows(doc: EditableAgroDocument): (string | number)[][] {
+export function documentToCsvRows(doc: EditableAgroDocument): (string | number)[][] {
   if (doc.items.length === 0) {
     return [
       [
@@ -99,6 +99,42 @@ function documentToCsvRows(doc: EditableAgroDocument): (string | number)[][] {
   ]);
 }
 
+export const CSV_HEADERS = [
+  "Tipo Documento",
+  "Proveedor",
+  "CUIT",
+  "Fecha",
+  "Nro Comprobante",
+  "Campo / Lote Destino",
+  "Producto",
+  "Principio Activo / Categoria",
+  "Cantidad",
+  "Unidad",
+  "Precio Unitario",
+  "Subtotal",
+  "Confianza IA (%)",
+];
+
+/**
+ * Construye el contenido CSV con BOM UTF-8 y separador ';'
+ * compatible con Microsoft Excel en configuración regional Argentina.
+ */
+export function buildCsvContent(
+  input: EditableAgroDocument | EditableAgroDocument[]
+): string {
+  const docs = Array.isArray(input) ? input : [input];
+  if (docs.length === 0) return "";
+
+  const rows = docs.flatMap((doc) => documentToCsvRows(doc));
+
+  return (
+    "\uFEFF" +
+    [CSV_HEADERS, ...rows]
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(";"))
+      .join("\r\n")
+  );
+}
+
 /**
  * Genera y descarga un archivo CSV con BOM UTF-8 y separador ';'
  * para apertura directa en Microsoft Excel en configuración regional Argentina.
@@ -110,29 +146,7 @@ export function downloadExcelCsv(
   const docs = Array.isArray(input) ? input : [input];
   if (docs.length === 0) return;
 
-  const headers = [
-    "Tipo Documento",
-    "Proveedor",
-    "CUIT",
-    "Fecha",
-    "Nro Comprobante",
-    "Campo / Lote Destino",
-    "Producto",
-    "Principio Activo / Categoria",
-    "Cantidad",
-    "Unidad",
-    "Precio Unitario",
-    "Subtotal",
-    "Confianza IA (%)",
-  ];
-
-  const rows = docs.flatMap((doc) => documentToCsvRows(doc));
-
-  const csvContent =
-    "\uFEFF" +
-    [headers, ...rows]
-      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(";"))
-      .join("\r\n");
+  const csvContent = buildCsvContent(docs);
 
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);

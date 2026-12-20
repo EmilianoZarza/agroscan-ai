@@ -1,5 +1,8 @@
 # AgroScan AI — Lector Inteligente de Documentos Agropecuarios
 
+[![CI](https://github.com/EmilianoZarza/agroscan-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/EmilianoZarza/agroscan-ai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-violet.svg)](LICENSE)
+
 **AgroScan AI** es una aplicación web AgTech diseñada para empresas agropecuarias, administraciones rurales, acopios y agronomías en Argentina. Automatiza la carga contable y el control de gestión mediante Inteligencia Artificial multimodal (**Google Gemini**), transformando fotografías o PDFs de comprobantes del campo en datos estructurados listos para auditar y exportar a **Excel / CSV** o sistemas **ERP**.
 
 ---
@@ -111,3 +114,14 @@ Abrí [http://localhost:3000](http://localhost:3000) en tu navegador.
 ├── package.json                       # Dependencias y scripts
 └── tsconfig.json                      # Configuración estricta de TypeScript
 ```
+
+
+---
+
+## Tests
+
+```bash
+npm test
+```
+
+Incluye tests unitarios con **Vitest** sobre la lógica pura de exportación ERP JSON y CSV para Excel (Argentina): redondeo de totales, limpieza de identificadores internos, coerción numérica, escape de celdas y consolidación de lotes.
