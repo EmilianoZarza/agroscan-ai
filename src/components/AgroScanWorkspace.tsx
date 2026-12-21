@@ -62,7 +62,6 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/jpg",
   "image/png",
   "image/webp",
-  "application/pdf",
 ]);
 
 function cloneDocument(doc: EditableAgroDocument): EditableAgroDocument {
@@ -362,6 +361,7 @@ export function AgroScanWorkspace() {
     });
     setDoc(EMPTY_AGRO_DOCUMENT);
     setHasExtractedData(false);
+    setShowJsonModal(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -553,57 +553,45 @@ export function AgroScanWorkspace() {
     <div className="flex min-h-screen flex-col bg-slate-100">
       {/* Barra Superior Corporativa AgTech */}
       <header className="sticky top-0 z-30 border-b border-emerald-900/40 bg-emerald-950 text-white shadow-sm">
-        <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-800 ring-1 ring-emerald-600/60">
+        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-800 ring-1 ring-emerald-600/60">
               <Leaf className="h-5 w-5 text-emerald-300" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight text-white">
+                <h1 className="truncate text-base font-bold tracking-tight text-white sm:text-lg">
                   AgroScan AI
                 </h1>
-                <span className="rounded-full bg-emerald-800/90 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 ring-1 ring-emerald-600/40">
-                  AgTech Argentina
+                <span className="hidden rounded-full bg-emerald-800/90 px-2.5 py-0.5 text-[10px] font-medium text-emerald-200 ring-1 ring-emerald-600/40 sm:inline-flex">
+                  NVIDIA Super VL
                 </span>
               </div>
-              <p className="text-xs text-emerald-200/80">
-                Lector Inteligente de Remitos, Facturas de Agroquímicos, Vales
-                de Gasoil y Cartas de Porte
+              <p className="hidden truncate text-xs text-emerald-200/80 sm:block">
+                Lector inteligente de remitos, facturas, vales y cartas de porte
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {batchDocs.length > 0 && (
-              <button
-                type="button"
-                onClick={handleDownloadExcel}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-emerald-950 shadow-sm transition hover:bg-emerald-400"
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                Descargar Excel ({batchDocs.length}{" "}
-                {batchDocs.length === 1 ? "comp." : "comp."})
-              </button>
-            )}
-
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={handleLoadSample}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm ring-1 ring-emerald-500/40 transition hover:bg-emerald-600"
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white shadow-sm ring-1 ring-emerald-500/40 transition hover:bg-emerald-600"
             >
-              <Sparkles className="h-4 w-4 text-emerald-200" />
-              Cargar Documento de Ejemplo
+              <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
+              <span className="hidden sm:inline">Cargar Ejemplo</span>
+              <span className="sm:hidden">Ejemplo</span>
             </button>
 
             {(preview.mode !== "empty" || hasExtractedData) && (
               <button
                 type="button"
                 onClick={handleResetEditor}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-900/60 px-3 py-2 text-xs font-medium text-emerald-100 transition hover:bg-emerald-900"
+                className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-800 bg-emerald-900/60 px-2.5 py-2 text-xs font-medium text-emerald-100 transition hover:bg-emerald-900"
               >
                 <X className="h-3.5 w-3.5" />
-                Limpiar Editor
+                <span className="hidden sm:inline">Limpiar</span>
               </button>
             )}
           </div>
@@ -721,10 +709,10 @@ export function AgroScanWorkspace() {
         </div>
       )}
 
-      {/* Contenido Principal en 2 Paneles */}
-      <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-12">
+      {/* Contenido Principal — ancho completo hasta 2xl para que la tabla contable no se recorte */}
+      <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-6 p-4 sm:p-6 2xl:grid-cols-12">
         {/* PANEL IZQUIERDO: Drag & Drop + Vista Previa */}
-        <section className="flex flex-col gap-4 lg:col-span-5">
+        <section className="flex flex-col gap-4 2xl:col-span-4">
           <div className="flex flex-1 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
               <div>
@@ -777,7 +765,7 @@ export function AgroScanWorkspace() {
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  accept="image/jpeg,image/png,image/webp"
                   onChange={(e) => {
                     if (e.target.files && e.target.files.length > 0) {
                       void processFiles(e.target.files);
@@ -860,7 +848,7 @@ export function AgroScanWorkspace() {
                         Modo Demo Activo — Comprobante Simulado
                       </span>
                       <span className="font-mono text-emerald-300">
-                        remito_agronomia_norte.pdf
+                        remito_agronomia_norte.jpg
                       </span>
                     </div>
                     <DemoDocumentPreview />
@@ -902,7 +890,7 @@ export function AgroScanWorkspace() {
         </section>
 
         {/* PANEL DERECHO: Validación Human-in-the-loop y Exportación */}
-        <section className="flex flex-col gap-4 lg:col-span-7">
+        <section className="flex flex-col gap-4 2xl:col-span-8">
           <div className="flex flex-1 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
             {/* Encabezado Panel Derecho */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
@@ -1343,7 +1331,7 @@ export function AgroScanWorkspace() {
                   <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
                     <span>
                       {batchDocs.length > 0
-                        ? `Payload consolidado de lote (${batchDocs.length} comprobantes) para ERP`
+                        ? `Payload consolidado de lote (${batchDocs.length} ${batchDocs.length === 1 ? "comprobante" : "comprobantes"}) para ERP`
                         : "Payload estandarizado para sistemas ERP (Albor / Finnegans / Calipso / SAP / Odoo)"}
                     </span>
                     <span className="font-mono">application/json</span>
