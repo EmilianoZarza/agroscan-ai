@@ -40,6 +40,7 @@ import {
   downloadExcelCsv,
 } from "@/lib/export-utils";
 import { DemoDocumentPreview } from "@/components/DemoDocumentPreview";
+import { validateArgentineCuit } from "@/lib/validation";
 
 type PreviewState =
   | { mode: "empty" }
@@ -731,7 +732,7 @@ export function AgroScanWorkspace() {
                   1. Documento Origen
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Subí uno o varios comprobantes (JPG, PNG, WEBP o PDF)
+                  Subí uno o varios comprobantes (JPG, PNG o WEBP)
                 </p>
               </div>
 
@@ -821,7 +822,7 @@ export function AgroScanWorkspace() {
                     <p className="mt-3 text-sm font-semibold">
                       {bulkProgress
                         ? `Procesando comprobante ${bulkProgress.current} de ${bulkProgress.total}...`
-                        : "Analizando comprobante agropecuario con Gemini AI..."}
+                        : "Analizando comprobante con NVIDIA Nemotron Super VL..."}
                     </p>
                     <p className="mt-1 max-w-xs text-xs text-slate-200">
                       {bulkProgress
@@ -1006,8 +1007,23 @@ export function AgroScanWorkspace() {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    CUIT Emisor
+                  <label className="mb-1 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
+                    <span>CUIT Emisor</span>
+                    {doc.cuit.trim() && (() => {
+                      const check = validateArgentineCuit(doc.cuit);
+                      return (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            check.valid
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-rose-100 text-rose-700"
+                          }`}
+                          title={check.reason ?? "Dígito verificador válido"}
+                        >
+                          {check.valid ? "AFIP OK" : "Revisar"}
+                        </span>
+                      );
+                    })()}
                   </label>
                   <input
                     type="text"
