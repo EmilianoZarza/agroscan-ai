@@ -8,8 +8,8 @@ export function DemoDocumentPreview() {
   return (
     <div className="mx-auto w-full max-w-xl rounded-lg border border-slate-300 bg-white p-5 text-xs text-slate-800 shadow-md">
       {/* Encabezado estilo comprobante AFIP/ARCA */}
-      <div className="flex items-start justify-between border-b-2 border-slate-800 pb-3">
-        <div>
+      <div className="flex flex-col gap-3 border-b-2 border-slate-800 pb-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
           <p className="text-sm font-bold tracking-tight text-emerald-950 uppercase">
             {doc.proveedor}
           </p>
@@ -21,31 +21,33 @@ export function DemoDocumentPreview() {
           </p>
         </div>
 
-        <div className="flex flex-col items-center rounded border-2 border-slate-800 px-2.5 py-1">
-          <span className="text-base leading-none font-black text-slate-900">
-            R
-          </span>
-          <span className="text-[9px] font-semibold text-slate-500">
-            COD. 91
-          </span>
-        </div>
+        <div className="flex items-center justify-between gap-3 sm:contents">
+          <div className="flex shrink-0 flex-col items-center rounded border-2 border-slate-800 px-2.5 py-1">
+            <span className="text-base leading-none font-black text-slate-900">
+              R
+            </span>
+            <span className="text-[9px] font-semibold text-slate-500">
+              COD. 91
+            </span>
+          </div>
 
-        <div className="text-right">
-          <p className="text-xs font-bold text-slate-900 uppercase">
-            REMITO DE INSUMOS
-          </p>
-          <p className="font-mono text-xs font-semibold text-emerald-900">
-            N° {doc.numero_comprobante}
-          </p>
-          <p className="text-[11px] text-slate-600">Fecha: 09/12/2026</p>
-          <p className="font-mono text-[11px] text-slate-700">
-            CUIT: {doc.cuit}
-          </p>
+          <div className="text-right">
+            <p className="text-xs font-bold text-slate-900 uppercase">
+              REMITO DE INSUMOS
+            </p>
+            <p className="font-mono text-xs font-semibold text-emerald-900">
+              N° {doc.numero_comprobante}
+            </p>
+            <p className="text-[11px] text-slate-600">Fecha: 09/12/2026</p>
+            <p className="font-mono text-[11px] whitespace-nowrap text-slate-700">
+              CUIT: {doc.cuit}
+            </p>
+          </div>
         </div>
       </div>
 
       {/* Destinatario / Campo */}
-      <div className="mt-3 grid grid-cols-2 gap-2 rounded bg-slate-50 p-2.5 text-[11px] border border-slate-200">
+      <div className="mt-3 grid grid-cols-1 gap-2 rounded border border-slate-200 bg-slate-50 p-2.5 text-[11px] sm:grid-cols-2">
         <div>
           <span className="font-semibold text-slate-500">Destinatario: </span>
           <span className="font-medium text-slate-800">
@@ -58,7 +60,7 @@ export function DemoDocumentPreview() {
             Cta. Cte. / Canje Cosecha
           </span>
         </div>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           <span className="font-semibold text-slate-500">
             Destino / Lote:{" "}
           </span>
@@ -69,8 +71,8 @@ export function DemoDocumentPreview() {
       </div>
 
       {/* Tabla del remito */}
-      <div className="mt-3 overflow-hidden rounded border border-slate-200">
-        <table className="w-full border-collapse text-left text-[11px]">
+      <div className="mt-3 overflow-x-auto rounded border border-slate-200">
+        <table className="w-full min-w-[460px] border-collapse text-left text-[11px]">
           <thead className="bg-slate-800 text-white">
             <tr>
               <th className="px-2 py-1.5">Descripción / Marbete</th>

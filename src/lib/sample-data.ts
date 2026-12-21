@@ -3,7 +3,7 @@ import { EditableAgroDocument } from "@/types/agroscan";
 export const SAMPLE_AGRO_DOCUMENT: EditableAgroDocument = {
   tipo_documento: "Remito de Insumos",
   proveedor: "Agronomía del Norte S.A.",
-  cuit: "30-71482910-9",
+  cuit: "30-71482910-2",
   fecha: "2026-12-09",
   numero_comprobante: "R-0004-00018492",
   campo_lote_destino: "Est. La Esperanza — Lote 14 Norte (Pergamino, Bs. As.)",
