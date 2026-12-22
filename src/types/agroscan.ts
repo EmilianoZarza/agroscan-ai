@@ -18,6 +18,21 @@ export const UNIT_TYPES = [
 
 export type UnitType = (typeof UNIT_TYPES)[number];
 
+export const CURRENCIES = ["ARS", "USD"] as const;
+
+export type CurrencyCode = (typeof CURRENCIES)[number];
+
+export const PAYMENT_CONDITIONS = [
+  "Cuenta Corriente",
+  "Contado",
+  "Canje Cosecha",
+  "Cheque / E-Cheq",
+  "Tarjeta Agro",
+  "No especificado",
+] as const;
+
+export type PaymentCondition = (typeof PAYMENT_CONDITIONS)[number];
+
 export interface ExtractedLineItem {
   producto: string;
   principio_activo_categoria: string;
@@ -38,6 +53,9 @@ export interface ExtractedAgroDocument {
   fecha: string;
   numero_comprobante: string;
   campo_lote_destino: string;
+  moneda?: CurrencyCode;
+  tipo_cambio?: number;
+  condicion_pago?: PaymentCondition;
   items: ExtractedLineItem[];
   confianza_extraccion: number;
   alertas: string[];

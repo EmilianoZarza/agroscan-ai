@@ -9,7 +9,12 @@ import {
   extractedDocumentSchema,
   reconcileExtractedDocument,
 } from '@/lib/validation';
-import { DOCUMENT_TYPES, UNIT_TYPES } from '@/types/agroscan';
+import {
+  CURRENCIES,
+  DOCUMENT_TYPES,
+  PAYMENT_CONDITIONS,
+  UNIT_TYPES,
+} from '@/types/agroscan';
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -25,9 +30,11 @@ Analizás imágenes de documentos operativos del agro argentino (Remitos de Insu
 REGLAS:
 1. Unidades permitidas: ${UNIT_TYPES.join(', ')}.
 2. Tipos de documento permitidos: ${DOCUMENT_TYPES.join(', ')}.
-3. Normalizá CUIT del emisor en formato XX-XXXXXXXX-X y fecha en ISO YYYY-MM-DD.
-4. Nunca inventes datos: usá "" o 0 si no es legible y agregá una alerta en "alertas".
-5. Devolvé ÚNICAMENTE un objeto JSON válido con esta estructura exacta (sin markdown ni texto extra):
+3. Monedas permitidas: ${CURRENCIES.join(', ')} (por defecto "ARS"). Si los precios figuran en dólares (USD/U$S/US$), usá "USD" y extraé el tipo_cambio ARS/USD si figura en el comprobante (si no figura, usá 1).
+4. Condiciones de pago permitidas: ${PAYMENT_CONDITIONS.join(', ')}.
+5. Normalizá CUIT del emisor en formato XX-XXXXXXXX-X y fecha en ISO YYYY-MM-DD.
+6. Nunca inventes datos: usá "" o 0 si no es legible y agregá una alerta en "alertas".
+7. Devolvé ÚNICAMENTE un objeto JSON válido con esta estructura exacta (sin markdown ni texto extra):
 {
   "tipo_documento": "${DOCUMENT_TYPES[0]}",
   "proveedor": "string",
@@ -35,6 +42,9 @@ REGLAS:
   "fecha": "YYYY-MM-DD",
   "numero_comprobante": "string",
   "campo_lote_destino": "string",
+  "moneda": "ARS",
+  "tipo_cambio": 1,
+  "condicion_pago": "${PAYMENT_CONDITIONS[0]}",
   "items": [
     {
       "producto": "string",

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -14,6 +14,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -22,11 +23,15 @@ import {
 } from "lucide-react";
 import {
   BatchDocumentEntry,
+  CURRENCIES,
+  CurrencyCode,
   DOCUMENT_TYPES,
   DocumentType,
   EditableAgroDocument,
   EditableLineItem,
   ExtractedAgroDocument,
+  PAYMENT_CONDITIONS,
+  PaymentCondition,
   UNIT_TYPES,
   UnitType,
 } from "@/types/agroscan";
@@ -38,9 +43,15 @@ import {
   buildErpBatchPayload,
   buildErpPayload,
   downloadExcelCsv,
+  downloadExcelXlsx,
 } from "@/lib/export-utils";
 import { DemoDocumentPreview } from "@/components/DemoDocumentPreview";
-import { validateArgentineCuit } from "@/lib/validation";
+import {
+  findDuplicateEntries,
+  findInternalBatchDuplicateIds,
+  formatMoney,
+  validateArgentineCuit,
+} from "@/lib/validation";
 
 type PreviewState =
   | { mode: "empty" }
@@ -64,12 +75,37 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/webp",
 ]);
 
-function cloneDocument(doc: EditableAgroDocument): EditableAgroDocument {
+function normalizeStoredDocument(
+  raw: Partial<EditableAgroDocument>
+): EditableAgroDocument {
+  const moneda: CurrencyCode = raw.moneda === "USD" ? "USD" : "ARS";
+  const tipo_cambio =
+    moneda === "ARS"
+      ? 1
+      : Number(raw.tipo_cambio) > 0
+        ? Number(raw.tipo_cambio)
+        : 1;
+
   return {
-    ...doc,
-    alertas: [...doc.alertas],
-    items: doc.items.map((item) => ({ ...item })),
+    tipo_documento: raw.tipo_documento || "Remito de Insumos",
+    proveedor: raw.proveedor || "",
+    cuit: raw.cuit || "",
+    fecha: raw.fecha || "",
+    numero_comprobante: raw.numero_comprobante || "",
+    campo_lote_destino: raw.campo_lote_destino || "",
+    moneda,
+    tipo_cambio,
+    condicion_pago: raw.condicion_pago || "No especificado",
+    confianza_extraccion: Number(raw.confianza_extraccion) || 0,
+    alertas: Array.isArray(raw.alertas) ? [...raw.alertas] : [],
+    items: Array.isArray(raw.items)
+      ? raw.items.map((item) => ({ ...item }))
+      : [],
   };
+}
+
+function cloneDocument(doc: EditableAgroDocument): EditableAgroDocument {
+  return normalizeStoredDocument(doc);
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -104,14 +140,19 @@ export function AgroScanWorkspace() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Hidratar lote desde localStorage
+  // Hidratar lote desde localStorage (compatible con registros anteriores)
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(BATCH_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as BatchDocumentEntry[];
         if (Array.isArray(parsed)) {
-          setBatchDocs(parsed);
+          setBatchDocs(
+            parsed.map((entry) => ({
+              ...entry,
+              document: normalizeStoredDocument(entry.document),
+            }))
+          );
         }
       }
     } catch {
@@ -138,7 +179,7 @@ export function AgroScanWorkspace() {
     setBatchFeedback(message);
     setTimeout(() => {
       setBatchFeedback((prev) => (prev === message ? null : prev));
-    }, 3500);
+    }, 4000);
   }, []);
 
   const callExtractApi = useCallback(
@@ -163,18 +204,18 @@ export function AgroScanWorkspace() {
 
       const extracted = payload.data as ExtractedAgroDocument;
 
-      return {
+      return normalizeStoredDocument({
         ...extracted,
         items: (extracted.items || []).map((item, idx) => ({
           ...item,
           id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${idx}`,
         })),
-      };
+      });
     },
     []
   );
 
-  const extractSingleWithGemini = useCallback(
+  const extractSingleWithAi = useCallback(
     async (base64Data: string, mimeType: string, fileName: string) => {
       setIsExtracting(true);
       setErrorMessage(null);
@@ -211,7 +252,7 @@ export function AgroScanWorkspace() {
       for (const file of files) {
         if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
           setErrorMessage(
-            `El archivo "${file.name}" tiene un formato inválido. Subí imágenes (JPG, PNG, WEBP) o PDF.`
+            `El archivo "${file.name}" tiene un formato inválido. Subí una imagen JPG, PNG o WEBP.`
           );
           return;
         }
@@ -240,11 +281,7 @@ export function AgroScanWorkspace() {
               base64Data: dataUrl,
             };
           });
-          await extractSingleWithGemini(
-            dataUrl,
-            file.type.toLowerCase(),
-            file.name
-          );
+          await extractSingleWithAi(dataUrl, file.type.toLowerCase(), file.name);
         } catch (err) {
           URL.revokeObjectURL(objectUrl);
           setErrorMessage(
@@ -334,7 +371,7 @@ export function AgroScanWorkspace() {
     },
     [
       callExtractApi,
-      extractSingleWithGemini,
+      extractSingleWithAi,
       revokeCurrentPreviewUrl,
       showTemporaryBatchFeedback,
     ]
@@ -379,7 +416,13 @@ export function AgroScanWorkspace() {
     field: K,
     value: EditableAgroDocument[K]
   ) => {
-    setDoc((prev) => ({ ...prev, [field]: value }));
+    setDoc((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === "moneda" && value === "ARS") {
+        next.tipo_cambio = 1;
+      }
+      return next;
+    });
     setHasExtractedData(true);
   };
 
@@ -450,7 +493,7 @@ export function AgroScanWorkspace() {
       preview.mode === "file"
         ? preview.fileName
         : preview.mode === "demo"
-          ? "remito_ejemplo_agronomia_norte.pdf"
+          ? "remito_ejemplo_agronomia_norte.jpg"
           : doc.numero_comprobante || "Carga manual";
 
     if (activeBatchId) {
@@ -478,7 +521,7 @@ export function AgroScanWorkspace() {
     setBatchDocs((prev) => [...prev, newEntry]);
     setActiveBatchId(newId);
     showTemporaryBatchFeedback(
-      "¡Comprobante agregado al Lote Excel! Podés cargar otro o descargar cuando quieras."
+      "¡Comprobante agregado al Lote Excel! Podés cargar otro o descargar el .xlsx cuando quieras."
     );
   };
 
@@ -501,7 +544,15 @@ export function AgroScanWorkspace() {
     setActiveBatchId(null);
   };
 
-  const handleDownloadExcel = () => {
+  const handleDownloadXlsx = () => {
+    if (batchDocs.length > 0) {
+      downloadExcelXlsx(batchDocs.map((entry) => entry.document));
+      return;
+    }
+    downloadExcelXlsx(doc);
+  };
+
+  const handleDownloadCsv = () => {
     if (batchDocs.length > 0) {
       downloadExcelCsv(batchDocs.map((entry) => entry.document));
       return;
@@ -519,25 +570,62 @@ export function AgroScanWorkspace() {
     setTimeout(() => setCopiedJson(false), 2500);
   };
 
+  // Validaciones en vivo
+  const cuitCheck = useMemo(
+    () => (doc.cuit.trim() ? validateArgentineCuit(doc.cuit) : null),
+    [doc.cuit]
+  );
+
+  const currentDocDuplicates = useMemo(
+    () => findDuplicateEntries(doc, batchDocs, activeBatchId),
+    [doc, batchDocs, activeBatchId]
+  );
+
+  const internalDuplicateIds = useMemo(
+    () => findInternalBatchDuplicateIds(batchDocs),
+    [batchDocs]
+  );
+
+  const activeCurrency: CurrencyCode = doc.moneda === "USD" ? "USD" : "ARS";
+  const activeExchangeRate =
+    activeCurrency === "USD" && Number(doc.tipo_cambio) > 0
+      ? Number(doc.tipo_cambio)
+      : 1;
+
+  // Totales del documento activo
   const totalGeneral = doc.items.reduce(
     (sum, item) => sum + (Number(item.subtotal) || 0),
     0
   );
+  const totalEquivalenteArs =
+    activeCurrency === "USD" ? totalGeneral * activeExchangeRate : totalGeneral;
 
-  const batchTotalItems = batchDocs.reduce(
-    (sum, entry) => sum + entry.document.items.length,
-    0
-  );
+  // Totales separados por moneda en el lote
+  const batchStats = useMemo(() => {
+    let items = 0;
+    let totalArs = 0;
+    let totalUsd = 0;
+    let totalEquivArs = 0;
 
-  const batchTotalAmount = batchDocs.reduce(
-    (sum, entry) =>
-      sum +
-      entry.document.items.reduce(
-        (itemSum, item) => itemSum + (Number(item.subtotal) || 0),
+    for (const entry of batchDocs) {
+      const d = entry.document;
+      items += d.items.length;
+      const docTotal = d.items.reduce(
+        (sum, item) => sum + (Number(item.subtotal) || 0),
         0
-      ),
-    0
-  );
+      );
+      if (d.moneda === "USD") {
+        totalUsd += docTotal;
+        const tc = Number(d.tipo_cambio) > 0 ? Number(d.tipo_cambio) : 1;
+        totalEquivArs += docTotal * tc;
+      } else {
+        totalArs += docTotal;
+        totalEquivArs += docTotal;
+      }
+    }
+
+    return { items, totalArs, totalUsd, totalEquivArs };
+  }, [batchDocs]);
 
   const hasCurrentDocContent = doc.items.length > 0 || Boolean(doc.proveedor);
   const canDownloadExcel = batchDocs.length > 0 || hasCurrentDocContent;
@@ -574,6 +662,17 @@ export function AgroScanWorkspace() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {batchDocs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleDownloadXlsx}
+                className="hidden cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-emerald-950 shadow-sm transition hover:bg-emerald-400 md:inline-flex"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Excel ({batchDocs.length})
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleLoadSample}
@@ -588,7 +687,7 @@ export function AgroScanWorkspace() {
               <button
                 type="button"
                 onClick={handleResetEditor}
-                className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-800 bg-emerald-900/60 px-2.5 py-2 text-xs font-medium text-emerald-100 transition hover:bg-emerald-900"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-900/60 px-3 py-2 text-xs font-medium text-emerald-100 transition hover:bg-emerald-900"
               >
                 <X className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Limpiar</span>
@@ -608,23 +707,50 @@ export function AgroScanWorkspace() {
                   <Layers className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-xs font-bold tracking-wide text-emerald-950 uppercase">
-                    Lote Acumulado para Excel ({batchDocs.length}{" "}
-                    {batchDocs.length === 1 ? "comprobante" : "comprobantes"} •{" "}
-                    {batchTotalItems}{" "}
-                    {batchTotalItems === 1 ? "ítem" : "ítems"})
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-xs font-bold tracking-wide text-emerald-950 uppercase">
+                      Lote Acumulado ({batchDocs.length}{" "}
+                      {batchDocs.length === 1 ? "comprobante" : "comprobantes"}{" "}
+                      • {batchStats.items}{" "}
+                      {batchStats.items === 1 ? "ítem" : "ítems"})
+                    </h2>
+                    {internalDuplicateIds.size > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800 ring-1 ring-red-300">
+                        <ShieldAlert className="h-3 w-3" />
+                        Hay comprobantes duplicados en el lote
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-emerald-800">
-                    Total acumulado:{" "}
-                    <span className="font-mono font-bold">
-                      $
-                      {batchTotalAmount.toLocaleString("es-AR", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>{" "}
-                    — Podés seguir cargando comprobantes o descargar el Excel
-                    consolidado cuando quieras.
+                    {batchStats.totalArs > 0 && (
+                      <>
+                        ARS:{" "}
+                        <span className="font-mono font-bold">
+                          {formatMoney(batchStats.totalArs, "ARS")}
+                        </span>
+                      </>
+                    )}
+                    {batchStats.totalArs > 0 && batchStats.totalUsd > 0 && " • "}
+                    {batchStats.totalUsd > 0 && (
+                      <>
+                        USD:{" "}
+                        <span className="font-mono font-bold">
+                          {formatMoney(batchStats.totalUsd, "USD")}
+                        </span>
+                      </>
+                    )}
+                    {batchStats.totalUsd > 0 && (
+                      <>
+                        {" "}
+                        (Equiv. ARS:{" "}
+                        <span className="font-mono font-bold">
+                          {formatMoney(batchStats.totalEquivArs, "ARS")}
+                        </span>
+                        )
+                      </>
+                    )}
+                    {" — "}Libro Excel de 4 hojas: Resumen, Detalle, Campo/Lote
+                    y Categoría.
                   </p>
                 </div>
               </div>
@@ -640,11 +766,11 @@ export function AgroScanWorkspace() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownloadExcel}
+                  onClick={handleDownloadXlsx}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-900 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-800"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-300" />
-                  Descargar Excel Consolidado
+                  Descargar Excel (.xlsx)
                 </button>
               </div>
             </div>
@@ -652,6 +778,7 @@ export function AgroScanWorkspace() {
             <div className="flex flex-wrap gap-2">
               {batchDocs.map((entry, idx) => {
                 const isSelected = activeBatchId === entry.id;
+                const isDuplicate = internalDuplicateIds.has(entry.id);
                 const docTotal = entry.document.items.reduce(
                   (acc, item) => acc + (Number(item.subtotal) || 0),
                   0
@@ -661,9 +788,11 @@ export function AgroScanWorkspace() {
                   <div
                     key={entry.id}
                     className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                      isSelected
-                        ? "border-emerald-700 bg-white ring-2 ring-emerald-600/25"
-                        : "border-emerald-200 bg-white/90 hover:border-emerald-400"
+                      isDuplicate
+                        ? "border-red-400 bg-red-50 ring-1 ring-red-300"
+                        : isSelected
+                          ? "border-emerald-700 bg-white ring-2 ring-emerald-600/25"
+                          : "border-emerald-200 bg-white/90 hover:border-emerald-400"
                     }`}
                   >
                     <button
@@ -672,22 +801,39 @@ export function AgroScanWorkspace() {
                       className="flex cursor-pointer items-center gap-2 text-left"
                       title="Hacé clic para revisar o editar este comprobante"
                     >
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 font-mono text-[10px] font-bold text-emerald-900">
+                      <span
+                        className={`flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10px] font-bold ${
+                          isDuplicate
+                            ? "bg-red-200 text-red-900"
+                            : "bg-emerald-100 text-emerald-900"
+                        }`}
+                      >
                         {idx + 1}
                       </span>
                       <div>
-                        <p className="font-semibold text-slate-900">
-                          {entry.document.numero_comprobante ||
-                            entry.sourceName}{" "}
+                        <p className="flex items-center gap-1.5 font-semibold text-slate-900">
+                          <span>
+                            {entry.document.numero_comprobante ||
+                              entry.sourceName}
+                          </span>
+                          {isDuplicate && (
+                            <span className="rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-bold text-white uppercase">
+                              Duplicado
+                            </span>
+                          )}
                           <span className="font-normal text-slate-500">
                             • {entry.document.proveedor || "Sin proveedor"}
                           </span>
                         </p>
                         <p className="text-[10px] text-slate-500">
                           {entry.document.tipo_documento} •{" "}
+                          {entry.document.condicion_pago || "No especificado"} •{" "}
                           {entry.document.items.length} ítems •{" "}
                           <span className="font-mono font-semibold text-emerald-900">
-                            ${docTotal.toLocaleString("es-AR")}
+                            {formatMoney(
+                              docTotal,
+                              entry.document.moneda === "USD" ? "USD" : "ARS"
+                            )}
                           </span>
                         </p>
                       </div>
@@ -729,7 +875,7 @@ export function AgroScanWorkspace() {
                   type="button"
                   disabled={isExtracting}
                   onClick={() =>
-                    extractSingleWithGemini(
+                    extractSingleWithAi(
                       preview.base64Data,
                       preview.mimeType,
                       preview.fileName
@@ -815,7 +961,7 @@ export function AgroScanWorkspace() {
                     <p className="mt-1 max-w-xs text-xs text-slate-200">
                       {bulkProgress
                         ? bulkProgress.fileName
-                        : "Extrayendo CUIT, lote destino, unidades de campo y verificando consistencia contable."}
+                        : "Extrayendo CUIT, moneda, condición de pago, lote destino y verificando consistencia contable."}
                     </p>
                   </div>
                 )}
@@ -866,22 +1012,14 @@ export function AgroScanWorkspace() {
                       </span>
                     </div>
 
-                    {preview.mimeType === "application/pdf" ? (
-                      <iframe
+                    <div className="flex flex-1 items-center justify-center overflow-auto p-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
                         src={preview.url}
-                        title="Vista previa PDF"
-                        className="h-[480px] w-full flex-1 bg-white"
+                        alt={`Vista previa de ${preview.fileName}`}
+                        className="max-h-[520px] w-auto rounded-lg object-contain shadow-sm"
                       />
-                    ) : (
-                      <div className="flex flex-1 items-center justify-center overflow-auto p-3">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={preview.url}
-                          alt={`Vista previa de ${preview.fileName}`}
-                          className="max-h-[520px] w-auto rounded-lg object-contain shadow-sm"
-                        />
-                      </div>
-                    )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -901,8 +1039,8 @@ export function AgroScanWorkspace() {
                     2. Validación Contable (Human-in-the-loop)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Revisá, corregí y agregá este comprobante al Lote Excel o
-                    descargalo directamente
+                    Control AFIP de CUIT, detección de duplicados, moneda/canje
+                    y exportación a Excel `.xlsx` multi-hoja
                   </p>
                 </div>
               </div>
@@ -937,7 +1075,28 @@ export function AgroScanWorkspace() {
                 </div>
               )}
 
-              {/* Alertas Contables detectadas por Gemini */}
+              {/* Alerta de comprobante DUPLICADO */}
+              {currentDocDuplicates.length > 0 && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-xs text-red-950">
+                  <div className="flex items-center gap-2 font-bold text-red-800">
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-red-600" />
+                    <span>
+                      ¡Posible comprobante duplicado detectado en el lote!
+                    </span>
+                  </div>
+                  <p className="mt-1 text-red-800/90">
+                    Ya existe en el lote un comprobante con el mismo CUIT, tipo
+                    y número (
+                    <span className="font-mono font-semibold">
+                      {doc.numero_comprobante}
+                    </span>
+                    ). Revisá antes de volver a agregarlo para evitar duplicar
+                    gastos.
+                  </p>
+                </div>
+              )}
+
+              {/* Alertas Contables detectadas por IA / auditoría */}
               {doc.alertas.length > 0 && (
                 <div className="rounded-xl border border-amber-300/90 bg-amber-50/90 p-3.5 text-xs text-amber-950">
                   <div className="flex items-center gap-2 font-semibold text-amber-900">
@@ -997,29 +1156,37 @@ export function AgroScanWorkspace() {
                 <div>
                   <label className="mb-1 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
                     <span>CUIT Emisor</span>
-                    {doc.cuit.trim() && (() => {
-                      const check = validateArgentineCuit(doc.cuit);
-                      return (
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            check.valid
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-rose-100 text-rose-700"
-                          }`}
-                          title={check.reason ?? "Dígito verificador válido"}
-                        >
-                          {check.valid ? "AFIP OK" : "Revisar"}
-                        </span>
-                      );
-                    })()}
+                    {cuitCheck && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          cuitCheck.valid
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                        title={cuitCheck.reason ?? "Dígito verificador válido"}
+                      >
+                        {cuitCheck.valid ? "AFIP OK" : "Inválido"}
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
                     value={doc.cuit}
                     placeholder="30-00000000-0"
                     onChange={(e) => updateHeaderField("cuit", e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+                    className={`w-full rounded-lg border bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:ring-2 focus:outline-none ${
+                      cuitCheck && !cuitCheck.valid
+                        ? "border-rose-400 focus:border-rose-600 focus:ring-rose-200"
+                        : cuitCheck?.valid
+                          ? "border-emerald-500 focus:border-emerald-700 focus:ring-emerald-700/20"
+                          : "border-slate-300 focus:border-emerald-700 focus:ring-emerald-700/20"
+                    }`}
                   />
+                  {cuitCheck && !cuitCheck.valid && cuitCheck.reason && (
+                    <p className="mt-1 text-[10px] font-medium text-rose-600">
+                      {cuitCheck.reason}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1047,6 +1214,71 @@ export function AgroScanWorkspace() {
                     }
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
                   />
+                </div>
+
+                {/* Moneda, Tipo de Cambio y Condición de Pago */}
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Moneda
+                  </label>
+                  <select
+                    value={activeCurrency}
+                    onChange={(e) =>
+                      updateHeaderField(
+                        "moneda",
+                        e.target.value as CurrencyCode
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 shadow-xs focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+                  >
+                    {CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {code === "ARS" ? "ARS ($ Pesos)" : "USD (US$ Dólares)"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Tipo de Cambio (ARS/USD)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    disabled={activeCurrency === "ARS"}
+                    value={activeCurrency === "ARS" ? 1 : doc.tipo_cambio ?? 1}
+                    onChange={(e) =>
+                      updateHeaderField(
+                        "tipo_cambio",
+                        Number(e.target.value) || 0
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Condición de Pago / Canje
+                  </label>
+                  <select
+                    value={doc.condicion_pago || "No especificado"}
+                    onChange={(e) =>
+                      updateHeaderField(
+                        "condicion_pago",
+                        e.target.value as PaymentCondition
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 focus:outline-none"
+                  >
+                    {PAYMENT_CONDITIONS.map((cond) => (
+                      <option key={cond} value={cond}>
+                        {cond}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="sm:col-span-2 lg:col-span-3">
@@ -1096,10 +1328,10 @@ export function AgroScanWorkspace() {
                         </th>
                         <th className="w-32 px-2.5 py-2.5">Unidad</th>
                         <th className="w-32 px-2.5 py-2.5 text-right">
-                          Precio Unit.
+                          Precio Unit. ({activeCurrency})
                         </th>
                         <th className="w-32 px-2.5 py-2.5 text-right">
-                          Subtotal
+                          Subtotal ({activeCurrency})
                         </th>
                         <th className="w-10 px-2 py-2.5 text-center" />
                       </tr>
@@ -1247,17 +1479,27 @@ export function AgroScanWorkspace() {
                           colSpan={5}
                           className="px-3 py-2.5 text-right text-xs font-semibold text-slate-600 uppercase"
                         >
-                          Total Calculado del Comprobante
+                          Total Calculado ({activeCurrency})
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-sm font-bold text-emerald-950">
-                          $
-                          {totalGeneral.toLocaleString("es-AR", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
+                          {formatMoney(totalGeneral, activeCurrency)}
                         </td>
                         <td />
                       </tr>
+                      {activeCurrency === "USD" && (
+                        <tr className="border-t border-slate-200/70">
+                          <td
+                            colSpan={5}
+                            className="px-3 py-1.5 text-right text-[11px] font-medium text-slate-500"
+                          >
+                            Equivalente en ARS (TC {activeExchangeRate})
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono text-xs font-semibold text-slate-700">
+                            {formatMoney(totalEquivalenteArs, "ARS")}
+                          </td>
+                          <td />
+                        </tr>
+                      )}
                     </tfoot>
                   </table>
                 </div>
@@ -1265,15 +1507,25 @@ export function AgroScanWorkspace() {
 
               {/* Barra Inferior de Acciones y Exportación */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setShowJsonModal((prev) => !prev)}
-                  className="cursor-pointer text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 hover:text-emerald-900"
-                >
-                  {showJsonModal
-                    ? "Ocultar vista previa JSON ERP"
-                    : "Ver estructura JSON ERP"}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowJsonModal((prev) => !prev)}
+                    className="cursor-pointer text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 hover:text-emerald-900"
+                  >
+                    {showJsonModal
+                      ? "Ocultar JSON ERP"
+                      : "Ver estructura JSON ERP"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canDownloadExcel}
+                    onClick={handleDownloadCsv}
+                    className="cursor-pointer text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 hover:text-emerald-900 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Descargar CSV plano
+                  </button>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
@@ -1284,7 +1536,7 @@ export function AgroScanWorkspace() {
                   >
                     <FolderPlus className="h-4 w-4 text-emerald-700" />
                     {activeBatchId
-                      ? "Actualizar en Lote Excel"
+                      ? "Actualizar en Lote"
                       : "Agregar al Lote Excel"}
                   </button>
 
@@ -1306,7 +1558,7 @@ export function AgroScanWorkspace() {
                         <Copy className="h-4 w-4 text-slate-600" />
                         {batchDocs.length > 0
                           ? `Copiar JSON Lote (${batchDocs.length})`
-                          : "Copiar JSON para ERP"}
+                          : "Copiar JSON ERP"}
                       </>
                     )}
                   </button>
@@ -1314,13 +1566,13 @@ export function AgroScanWorkspace() {
                   <button
                     type="button"
                     disabled={!canDownloadExcel}
-                    onClick={handleDownloadExcel}
+                    onClick={handleDownloadXlsx}
                     className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FileSpreadsheet className="h-4 w-4 text-emerald-300" />
                     {batchDocs.length > 0
-                      ? `Descargar Excel (${batchDocs.length} comp.)`
-                      : "Exportar a CSV / Excel"}
+                      ? `Descargar Excel .xlsx (${batchDocs.length})`
+                      : "Descargar Excel .xlsx"}
                   </button>
                 </div>
               </div>

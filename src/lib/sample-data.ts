@@ -7,6 +7,9 @@ export const SAMPLE_AGRO_DOCUMENT: EditableAgroDocument = {
   fecha: "2026-12-09",
   numero_comprobante: "R-0004-00018492",
   campo_lote_destino: "Est. La Esperanza — Lote 14 Norte (Pergamino, Bs. As.)",
+  moneda: "ARS",
+  tipo_cambio: 1,
+  condicion_pago: "Canje Cosecha",
   confianza_extraccion: 96,
   alertas: [
     "Remito valorizado en ARS: verificar condición de pago a cosecha (Canje Soja Mayo) en orden de compra asociada.",
@@ -16,7 +19,8 @@ export const SAMPLE_AGRO_DOCUMENT: EditableAgroDocument = {
     {
       id: "demo-item-1",
       producto: "Glifosato Full II 66.2% SL (Bidón x 20 L)",
-      principio_activo_categoria: "Herbicida / Glifosato Sal Potásica (SENASA #34.812)",
+      principio_activo_categoria:
+        "Herbicida / Glifosato Sal Potásica (SENASA #34.812)",
       cantidad: 240,
       unidad: "Litros",
       precio_unitario: 7850,
@@ -59,6 +63,9 @@ export const EMPTY_AGRO_DOCUMENT: EditableAgroDocument = {
   fecha: "",
   numero_comprobante: "",
   campo_lote_destino: "",
+  moneda: "ARS",
+  tipo_cambio: 1,
+  condicion_pago: "Cuenta Corriente",
   confianza_extraccion: 0,
   alertas: [],
   items: [],
